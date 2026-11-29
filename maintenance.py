@@ -148,7 +148,9 @@ def openrouter_id(name: str) -> str:
 
 
 # The forecast job pauses below this balance (main.plan_for_budget).
-PAUSE_BELOW_USD = 6.0
+# At the cheapest plan (~$0.025 a question) $1 is still ~40 questions, enough
+# headroom that a run never stops halfway for lack of credit.
+PAUSE_BELOW_USD = 1.0
 
 
 def credit_warning(credits_remaining: float | None) -> str | None:

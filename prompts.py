@@ -283,6 +283,20 @@ def web_research_prompt(question: MetaculusQuestion) -> str:
     )
 
 
+def cheap_research_prompt(question: MetaculusQuestion) -> str:
+    """
+    For the fixed-size web search: the whole message is the search query, so
+    the question comes first and the instruction stays short.
+    """
+    now = dt.datetime.now(dt.timezone.utc)
+    return (
+        f"{question.question_text.strip()}\n\n"
+        f"Today is {now:%Y-%m-%d}. From the search results, list in at most 250 words the facts "
+        "most useful for forecasting this, newest first, each with its date: the current status, "
+        "scheduled events, and any prediction-market or bookmaker prices. Do not forecast."
+    )
+
+
 def asknews_query(question: MetaculusQuestion) -> str:
     """
     AskNews does semantic search over news articles. A long instruction prompt

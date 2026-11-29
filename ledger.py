@@ -60,7 +60,12 @@ def bucket(economy: bool, effort_cap: str | None, lite: bool = False) -> str:
 #   economy-low: measured in production in early Nov 2026 at $0.19 (it hardly
 #     saves anything over high effort);
 #   lite: a small model (Haiku / Luna class), an estimate until measured.
-PRIOR_SLOT_COST = {UNCAPPED: 0.35, ECONOMY: 0.25, ECONOMY_MEDIUM: 0.15, ECONOMY_LOW: 0.19, LITE: 0.03}
+#
+# Since 2026-11-29 the non-flagship tiers use cheap research (~$0.02) and the
+# economy roster is gpt-6.1-sol / claude-opus-5.5 with a 10k cap, so their
+# priors are rebuilt from OpenRouter's per-token prices: gpt-6.1-sol at $10/M
+# output, ~6k output tokens at high effort; Haiku 5.5 at $0.50/M.
+PRIOR_SLOT_COST = {UNCAPPED: 0.35, ECONOMY: 0.09, ECONOMY_MEDIUM: 0.06, ECONOMY_LOW: 0.045, LITE: 0.025}
 PRIOR_QUESTIONS_PER_DAY = 8.0
 PRIOR_MINIBENCH_SHARE = 0.25
 KEEP_DAYS = 30
@@ -72,7 +77,7 @@ BASELINE = dt.timedelta(minutes=30)
 COST_WINDOW = 25  # most recent spend records used per bucket
 # Bump when what a spend bucket means changes (e.g. which roster it measures);
 # spend rows from another version are dropped on load, question sightings kept.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3  # 3: economy/lite tiers moved to cheap research and new models
 
 
 def ledger_path() -> Path:
