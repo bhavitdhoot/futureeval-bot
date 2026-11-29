@@ -277,7 +277,8 @@ def test_check_alerts_on_low_credits_only():
     assert maintenance.check(t, dt.date(2026, 10, 1), credits_remaining=10) == []
     assert "credits are low" in maintenance.credit_warning(10)
     assert maintenance.credit_warning(300) is None
-    assert any("nearly gone" in p for p in maintenance.check(t, dt.date(2026, 10, 1), credits_remaining=3))
+    assert any("nearly gone" in p for p in maintenance.check(t, dt.date(2026, 10, 1), credits_remaining=0.5))
+    assert maintenance.check(t, dt.date(2026, 10, 1), credits_remaining=3) == []  # $3 still forecasts
 
 
 def test_empty_env_vars_behave_like_unset(monkeypatch):
@@ -318,17 +319,17 @@ def test_budget_scales_with_time_left(monkeypatch):
     # and 8 questions a day, $78 in mid-October sustains the previous
     # generation at medium effort...
     tight = botmain.plan_for_budget(78, OCT)
-    assert (tight.main, tight.mini, tight.effort_cap, tight.economy) == (1, 1, "medium", True)
-    # ...and $40 only the small-model tier.
+    assert (tight.main, tight.mini, tight.effort_cap, tight.economy) == (1, 2, None, True)
+    # ...and $40 one capped-effort economy forecast.
     lean = botmain.plan_for_budget(40, OCT)
-    assert lean.lite and lean.main == 1
+    assert lean.economy and lean.main == 1 and lean.effort_cap is not None
     late = botmain.plan_for_budget(78, DEC)
     assert not late.economy and late.mini == 2  # late in the season it can spend freely
     # A big top-up unlocks full strength even with a long season left.
     full = botmain.plan_for_budget(800, OCT)
     assert (full.main, full.mini, full.effort_cap, full.web_research, full.economy) == (3, 2, None, True, False)
     # Nearly empty always pauses rather than dying mid-question.
-    empty = botmain.plan_for_budget(2, DEC)
+    empty = botmain.plan_for_budget(0.5, DEC)
     assert (empty.main, empty.mini) == (0, 0)
     unknown = botmain.plan_for_budget(None, OCT)
     assert (unknown.main, unknown.mini, unknown.effort_cap) == (2, 1, None)
@@ -411,7 +412,7 @@ def test_minibench_runs_before_main_tournament(monkeypatch):
 
 def test_no_forecasting_when_credits_are_gone(monkeypatch):
     monkeypatch.delenv("ROSTER_MODE", raising=False)
-    monkeypatch.setattr(maintenance, "fetch_credits_remaining", lambda: 1.0)
+    monkeypatch.setattr(maintenance, "fetch_credits_remaining", lambda: 0.5)
     called = []
 
     def record(bot, tournament):
@@ -725,7 +726,7 @@ def test_ledger_round_trip_prune_and_corruption(tmp_path):
 
 def test_plan_follows_measured_costs():
     cheap = ledger.Stats(8.0, 0.25, {ledger.UNCAPPED: 0.03, ledger.ECONOMY: 0.02, ledger.ECONOMY_MEDIUM: 0.01}, True)
-    pricey = ledger.Stats(8.0, 0.25, {ledger.UNCAPPED: 0.40, ledger.ECONOMY: 0.25, ledger.ECONOMY_MEDIUM: 0.15}, True)
+    pricey = ledger.Stats(8.0, 0.25, {ledger.UNCAPPED: 0.40, ledger.ECONOMY: 0.25, ledger.ECONOMY_MEDIUM: 0.15, ledger.ECONOMY_LOW: 0.30, ledger.LITE: 0.20}, True)
     assert botmain.plan_for_budget(52.6, dt.date(2026, 10, 29), cheap).main == 3
     plan = botmain.plan_for_budget(52.6, dt.date(2026, 10, 29), pricey)
     assert plan.lite and plan.main == 1  # never below coverage
@@ -862,16 +863,16 @@ def test_research_candidates_resolve_with_online_suffix(monkeypatch):
 def test_tight_budget_switches_to_previous_generation_at_high_effort():
     bot = botmain.make_bot(1, publish=False, economy=True)
     roster = bot.get_llm("default", "llm")
-    assert roster.primaries[0].model == botmain.DEFAULT_ECONOMY[0][0]
+    assert roster.primaries[0].model == botmain.DEFAULT_ECONOMY[0][0].split("|")[0]
     assert roster.primaries[0].litellm_kwargs["reasoning"] == {"effort": "high"}
     assert all(m.litellm_kwargs["max_tokens"] == botmain.ECONOMY_MAX_TOKENS for m in roster.primaries + roster.backups)
     flagship = botmain.make_bot(1, publish=False).get_llm("default", "llm")
     assert flagship.primaries[0].litellm_kwargs["max_tokens"] == botmain.MAX_TOKENS
     # Production's real costs ($0.25 at high effort): the balance on 2026-10-30
-    # sustains only the small-model tier to the season's end, and $24 on
-    # 2026-11-06 likewise.
-    assert botmain.plan_for_budget(40.11, dt.date(2026, 10, 30)).lite
-    assert botmain.plan_for_budget(24.23, dt.date(2026, 11, 6)).lite
+    # With cheap research and the cheaper newest models, $40 on 2026-10-30
+    # sustains one economy forecast a question.
+    plan = botmain.plan_for_budget(40.11, dt.date(2026, 10, 30))
+    assert plan.economy and plan.main == 1
     assert ledger.bucket(True, None) == ledger.ECONOMY and ledger.bucket(False, None) == ledger.UNCAPPED
 
 
@@ -977,10 +978,10 @@ def test_cheaper_research_split_buys_bigger_plans():
     # Same total spend per single-forecast question, but most of it research:
     # a second forecast is cheap, so the planner can afford MiniBench's pair.
     all_slot = ledger.Stats(8.0, 0.25, dict(ledger.PRIOR_SLOT_COST), True)
-    split = ledger.Stats(8.0, 0.25, {**ledger.PRIOR_SLOT_COST, ledger.ECONOMY: 0.04}, True, research_cost=0.06)
+    split = ledger.Stats(8.0, 0.25, {**ledger.PRIOR_SLOT_COST, ledger.ECONOMY: 0.02}, True, research_cost=0.06)
     today = dt.date(2026, 10, 29)
-    assert botmain.plan_for_budget(45, today, all_slot).lite
-    plan = botmain.plan_for_budget(45, today, split)
+    assert botmain.plan_for_budget(40, today, all_slot).mini == 1
+    plan = botmain.plan_for_budget(40, today, split)
     assert plan.economy and plan.mini == 2
 
 
@@ -1039,3 +1040,51 @@ def test_lite_roster_is_the_last_resort():
     stats = ledger.Stats(11.0, 0.25, {**ledger.PRIOR_SLOT_COST, ledger.ECONOMY_LOW: 0.192}, True, research_cost=0.014)
     plan = botmain.plan_for_budget(24.23, dt.date(2026, 11, 6), stats)
     assert plan.lite and plan.main == 1
+
+
+# ---------------- cheap research (2026-11-29) ----------------
+def test_budget_tiers_use_cheap_fixed_size_research(monkeypatch):
+    seen = {}
+    orig = GeneralLlm.invoke
+
+    async def spy(self, prompt, system_prompt=None, **kwargs):
+        if "plugins" in self.litellm_kwargs:
+            seen["model"] = self.model
+            seen["plugins"] = self.litellm_kwargs["plugins"]
+            seen["prompt"] = prompt
+            return "- 2026-11-20: status quo holds."
+        return await orig(self, prompt, system_prompt, **kwargs)
+
+    monkeypatch.setattr(GeneralLlm, "invoke", spy)
+    bot = botmain.make_bot(1, publish=False, web_research=False, lite=True, cheap_research=True)
+    research = run(bot.run_research(binary_q()))
+    assert "status quo holds" in research
+    assert seen["plugins"] == [{"id": "web", "engine": "exa", "max_results": botmain.CHEAP_RESEARCH_RESULTS}]
+    assert seen["model"] == botmain.CHEAP_RESEARCH_MODEL.split("|")[0]
+    assert seen["prompt"].startswith("Will X happen before 2027?")  # the query leads with the question
+    assert not any(":online" in c for c in CALLS)  # the expensive search model is not called
+
+
+def test_run_picks_cheap_research_below_flagship(monkeypatch):
+    made = []
+    orig = botmain.make_bot
+
+    def record(*args, **kwargs):
+        made.append(args[6] if len(args) > 6 else kwargs.get("cheap_research"))
+        return orig(*args, **kwargs)
+
+    monkeypatch.setattr(botmain, "make_bot", record)
+    monkeypatch.setattr(maintenance, "fetch_credits_remaining", lambda: 5.94)
+    monkeypatch.setattr(botmain, "fetch_open_questions", lambda bot, t: [])
+    run(botmain.run("tournament", publish=False))
+    assert made and all(made)
+    monkeypatch.setenv("ROSTER_MODE", "full")
+    made.clear()
+    run(botmain.run("tournament", publish=False))
+    assert made and not any(made)
+
+
+def test_five_dollars_keeps_forecasting_to_season_end():
+    stats = ledger.Stats(11.0, 0.25, dict(ledger.PRIOR_SLOT_COST), True)
+    plan = botmain.plan_for_budget(5.94, dt.date(2026, 11, 29), stats)
+    assert plan.main == 1 and plan.lite

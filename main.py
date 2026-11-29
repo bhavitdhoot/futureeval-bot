@@ -109,10 +109,21 @@ DEFAULT_PRIMARY = [
 # the bot drops to these at high effort rather than starve the newest models
 # of reasoning: Metaculus's Spring 2026 analysis found the same prompt at
 # standard effort scored less than half as well as at high effort.
+# OpenRouter prices (Nov 2026, per million tokens in/out): gpt-6.1-sol $2/$10
+# and claude-opus-5.5 $4/$20 are cheaper than gpt-5.6-sol $4/$20 and
+# claude-opus-4.8 $5/$25, so "economy" means the newest models with a tighter
+# token cap and cheap research, not the older generation.
 DEFAULT_ECONOMY = [
-    ("openrouter/openai/gpt-5.6-sol", "high"),
-    ("openrouter/anthropic/claude-opus-4.8", "high"),
+    ("openrouter/openai/gpt-6.1-sol|openrouter/openai/gpt-5.6-sol", "high"),
+    ("openrouter/anthropic/claude-opus-5.5|openrouter/anthropic/claude-opus-4.8", "high"),
 ]
+# Cheap research for every tier below flagship: OpenRouter's web plugin with a
+# fixed handful of Exa results ($0.004 a result), summarised by a small model.
+# The default research model searches natively as often as it likes ($0.01 a
+# search plus the pages as input tokens): ~$0.15 a question in production,
+# which was most of the bill while the forecast itself cost under a cent.
+CHEAP_RESEARCH_MODEL = "openrouter/anthropic/claude-haiku-5.5|openrouter/openai/gpt-5.6-luna"
+CHEAP_RESEARCH_RESULTS = 4
 # The last-resort roster: a small, cheap model for when even the previous
 # generation is unaffordable. Production (Nov 2026) measured ~$0.19 a
 # forecast for gpt-5.6-sol even at low effort, against ~$0.05 a question that
@@ -155,7 +166,9 @@ MAX_TOKENS = 32000
 ECONOMY_MAX_TOKENS = 10000
 # Seconds to wait after research before reading the balance, so its charges
 # have posted when research cost is measured that way.
-RESEARCH_SETTLE_SECONDS = 5
+# OpenRouter posts web-search charges well after the call returns; with 5
+# seconds the measurement came out at $0.01 against a real ~$0.15.
+RESEARCH_SETTLE_SECONDS = 60
 
 
 def _env(name: str) -> str:
@@ -565,6 +578,7 @@ class FutureEvalBot(SummerTemplateBot2026):
     # rates, official data and schedules). Without AskNews, web search is the
     # only source and always runs.
     web_research = True
+    cheap_research = False  # fixed-size Exa search + small model (CHEAP_RESEARCH_*)
 
     # ------------------------------ research ------------------------------
     async def run_research(self, question: MetaculusQuestion) -> str:
@@ -621,6 +635,12 @@ class FutureEvalBot(SummerTemplateBot2026):
             return await self._web_research_unthrottled(question)
 
     async def _web_research_unthrottled(self, question: MetaculusQuestion) -> str:
+        if self.cheap_research:
+            text = await self._cheap_web_research(question)
+            if text:
+                return text
+            logger.warning(f"Cheap research found nothing for {question.page_url}")
+            return ""
         prompt = prompts.web_research_prompt(question)
         for model in research_models():
             # Low effort: searching and summarising don't need deep reasoning,
@@ -640,6 +660,28 @@ class FutureEvalBot(SummerTemplateBot2026):
                     if not (reasoning and "reasoning" in str(e).lower()):
                         break
         return ""
+
+    async def _cheap_web_research(self, question: MetaculusQuestion) -> str:
+        """
+        One call: OpenRouter fetches CHEAP_RESEARCH_RESULTS Exa results for the
+        message and a small model summarises them. The message doubles as the
+        search query, so it is kept short and leads with the question.
+        """
+        model = resolve_model(CHEAP_RESEARCH_MODEL)
+        try:
+            llm = GeneralLlm(
+                model=model,
+                temperature=None,
+                timeout=120,
+                allowed_tries=1,
+                max_tokens=3000,
+                plugins=[{"id": "web", "engine": "exa", "max_results": CHEAP_RESEARCH_RESULTS}],
+            )
+            text = await llm.invoke(prompts.cheap_research_prompt(question))
+            return text.strip() if text and text.strip() else ""
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"Cheap research {model} failed: {type(e).__name__}: {e}")
+            return ""
 
     # ------------------------------ forecasting ------------------------------
     async def _reason(self, question: MetaculusQuestion, prompt: str) -> str:
@@ -769,6 +811,7 @@ def make_bot(
     web_research: bool = True,
     economy: bool = False,
     lite: bool = False,
+    cheap_research: bool = False,
 ) -> FutureEvalBot:
     use_asknews = asknews_configured()
     # Recorded in each forecast's metadata; run_research picks the sources itself.
@@ -801,6 +844,7 @@ def make_bot(
     )
     bot.use_asknews = use_asknews
     bot.web_research = web_research
+    bot.cheap_research = cheap_research
     bot.research_costs = {}
     return bot
 
@@ -1021,8 +1065,10 @@ async def run(mode: str, publish: bool) -> int:
         logger.error("Out of credits: skipping this run. Request more through the Metaculus form.")
         return 0
 
-    main_bot = make_bot(plan.main, publish, plan.effort_cap, plan.web_research, plan.economy, plan.lite)
-    mini_bot = make_bot(plan.mini, publish, plan.effort_cap, plan.web_research, plan.economy, plan.lite)
+    # Below flagship strength, research is the fixed-size cheap search.
+    cheap = plan.economy or plan.lite
+    main_bot = make_bot(plan.main, publish, plan.effort_cap, plan.web_research, plan.economy, plan.lite, cheap)
+    mini_bot = make_bot(plan.mini, publish, plan.effort_cap, plan.web_research, plan.economy, plan.lite, cheap)
 
     if mode == "test_questions":
         main_bot.skip_previously_forecasted_questions = False
