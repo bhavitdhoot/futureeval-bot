@@ -5,8 +5,8 @@
     "fall-futureeval-2026"
   ],
   "open_questions": {
-    "33121": 1,
-    "fall-futureeval-2026": 1
+    "33121": 4,
+    "fall-futureeval-2026": 4
   },
   "rejected": [
     "fall-aib-2026: HTTPError",
