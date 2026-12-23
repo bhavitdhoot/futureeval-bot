@@ -1,16 +1,17 @@
 {
-  "updated": "2026-12-22",
+  "updated": "2026-12-23",
   "main": [
     33121,
-    "fall-futureeval-2026"
+    "fall-futureeval-2026",
+    "spring-futureeval-2027"
   ],
   "open_questions": {
-    "33121": 0,
-    "fall-futureeval-2026": 0
+    "33121": 1,
+    "fall-futureeval-2026": 1,
+    "spring-futureeval-2027": 1
   },
   "rejected": [
     "fall-aib-2026: HTTPError",
-    "spring-futureeval-2027: HTTPError",
     "spring-aib-2027: HTTPError"
   ],
   "current_season_found": true,
